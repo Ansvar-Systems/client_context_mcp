@@ -99,17 +99,19 @@ export interface SearchResult {
   binding?: BindingType;
 }
 
-export interface HasControlResult {
-  exists: true;
-  control_name: string;
-  status: ControlStatus;
-  coverage: string;
-  description: string;
-} | {
-  exists: false;
-  searched_for: string;
-  similar_controls: string[];
-}
+export type HasControlResult =
+  | {
+      exists: true;
+      control_name: string;
+      status: ControlStatus;
+      coverage: string;
+      description: string;
+    }
+  | {
+      exists: false;
+      searched_for: string;
+      similar_controls: string[];
+    };
 
 export interface ContextMetadata {
   preferences_count: number;
