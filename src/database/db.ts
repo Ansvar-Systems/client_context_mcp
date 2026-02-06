@@ -66,6 +66,20 @@ export function closeDatabase(): void {
 }
 
 // ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** Safely parse a JSON metadata string, returning {} on failure. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function safeParseMeta(raw: string | null | undefined): Record<string, any> {
+  try {
+    return JSON.parse(raw || '{}');
+  } catch {
+    return {};
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Document operations
 // ---------------------------------------------------------------------------
 
@@ -203,10 +217,17 @@ export function searchContext(
   sql += ' ORDER BY rank LIMIT ?';
   params.push(limit);
 
-  const rows = db.prepare(sql).all(...params) as (ContextEntry & { rank: number })[];
+  let rows: (ContextEntry & { rank: number })[];
+  try {
+    rows = db.prepare(sql).all(...params) as (ContextEntry & { rank: number })[];
+  } catch (err) {
+    // FTS5 MATCH can fail on malformed query syntax (e.g. unmatched quotes)
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Search query failed – try simpler terms: ${msg}`);
+  }
 
   return rows.map((row) => {
-    const meta = JSON.parse(row.metadata || '{}');
+    const meta = safeParseMeta(row.metadata);
     const base: SearchResult = {
       type: row.category,
       statement: row.statement,
@@ -244,7 +265,7 @@ export function hasControl(name: string): HasControlResult {
     .all() as ContextEntry[];
 
   for (const row of rows) {
-    const meta = JSON.parse(row.metadata || '{}');
+    const meta = safeParseMeta(row.metadata);
     const controlName = (meta.control_name || '').toLowerCase();
     const aliases: string[] = (meta.aliases || []).map((a: string) => a.toLowerCase());
 
@@ -262,7 +283,7 @@ export function hasControl(name: string): HasControlResult {
   // 2. Fuzzy substring match for suggestions
   const similar: string[] = [];
   for (const row of rows) {
-    const meta = JSON.parse(row.metadata || '{}');
+    const meta = safeParseMeta(row.metadata);
     const controlName = (meta.control_name || '').toLowerCase();
     const aliases: string[] = (meta.aliases || []).map((a: string) => a.toLowerCase());
     const all = [controlName, ...aliases];
@@ -302,7 +323,7 @@ export function getContextMetadata(): ContextMetadata {
     .all() as { metadata: string }[];
 
   const controls = controlRows.map((r) => {
-    const m = JSON.parse(r.metadata || '{}');
+    const m = safeParseMeta(r.metadata);
     return { name: m.control_name, status: m.status, type: m.control_type };
   });
 
