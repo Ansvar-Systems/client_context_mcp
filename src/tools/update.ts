@@ -1,140 +1,57 @@
 /**
- * Update Extraction Functions
+ * Update Extraction – User corrections
  *
- * Handles user corrections to extracted context
+ * Allows users to replace/correct extracted context entries for a document.
+ * Deletes existing entries and re-inserts corrected ones with FTS re-indexing.
  */
 
-import { getDatabase } from '../db/client';
-import { validateExtraction } from '../extraction/validators';
 import {
-  ExtractionResult,
+  getDocument,
+  deleteEntriesForDocument,
+  insertExtractionResult,
+} from '../database/db.js';
+import type {
+  Preference,
+  Rule,
+  Control,
   ExtractionSummary,
-  DocumentNotFoundError,
-  ExtractionFailedError,
-} from '../types';
+} from '../types.js';
+import { DocumentNotFoundError } from '../types.js';
 
-/**
- * Update extraction with user corrections
- *
- * @param doc_id - Document ID
- * @param corrections - Corrected extraction data
- * @returns Updated extraction summary
- */
-export async function updateExtraction(
-  doc_id: string,
-  corrections: Partial<ExtractionResult>
-): Promise<ExtractionSummary> {
-  const db = getDatabase();
-
-  // Verify document exists
-  const document = db.getDocument(doc_id);
-  if (!document) {
-    throw new DocumentNotFoundError(doc_id);
+export function updateExtraction(
+  docId: string,
+  corrections: {
+    preferences?: Preference[];
+    rules?: Rule[];
+    controls?: Control[];
+  }
+): ExtractionSummary {
+  const doc = getDocument(docId);
+  if (!doc) {
+    throw new DocumentNotFoundError(docId);
   }
 
-  try {
-    // Get existing context entries
-    const existingEntries = db.getContextEntries(doc_id);
+  // Remove existing entries for this document
+  deleteEntriesForDocument(docId);
 
-    // Build updated extraction result
-    const updated: ExtractionResult = {
-      preferences: corrections.preferences || [],
-      rules: corrections.rules || [],
-      controls: corrections.controls || [],
-    };
+  const result = {
+    preferences: corrections.preferences || [],
+    rules: corrections.rules || [],
+    controls: corrections.controls || [],
+  };
 
-    // If no corrections provided for a category, keep existing
-    if (!corrections.preferences) {
-      const existingPreferences = existingEntries
-        .filter(e => e.category === 'preference')
-        .map(e => {
-          const metadata = JSON.parse(e.metadata);
-          return {
-            statement: e.statement,
-            scope: e.scope!,
-            primary_choice: metadata.primary_choice,
-            acceptable_alternatives: metadata.acceptable_alternatives,
-            binding: 'soft' as const,
-            source: e.source,
-            confidence: e.confidence,
-            conflicts_with: e.conflicts_with,
-          };
-        });
-      updated.preferences = existingPreferences;
-    }
+  // Insert corrected entries (triggers handle FTS re-indexing)
+  insertExtractionResult(docId, result);
 
-    if (!corrections.rules) {
-      const existingRules = existingEntries
-        .filter(e => e.category === 'rule')
-        .map(e => {
-          const metadata = JSON.parse(e.metadata);
-          return {
-            statement: e.statement,
-            scope: e.scope!,
-            binding: metadata.binding,
-            source: e.source,
-            confidence: e.confidence,
-            conflicts_with: e.conflicts_with,
-          };
-        });
-      updated.rules = existingRules;
-    }
+  const categories = new Set<string>();
+  for (const p of result.preferences) if (p.scope) categories.add(p.scope);
+  for (const r of result.rules) if (r.scope) categories.add(r.scope);
+  for (const c of result.controls) if (c.coverage) categories.add(c.coverage);
 
-    if (!corrections.controls) {
-      const existingControls = existingEntries
-        .filter(e => e.category === 'control')
-        .map(e => {
-          const metadata = JSON.parse(e.metadata);
-          return {
-            control_name: metadata.control_name,
-            control_type: metadata.control_type,
-            coverage: metadata.coverage,
-            status: metadata.status,
-            description: e.statement,
-            aliases: metadata.aliases,
-            confidence: e.confidence,
-          };
-        });
-      updated.controls = existingControls;
-    }
-
-    // Validate updated extraction
-    const validated = validateExtraction(updated);
-
-    // Update database
-    db.updateContextEntries(doc_id, validated);
-
-    // Get unique scopes/categories
-    const categories = Array.from(
-      new Set([
-        ...validated.preferences.map(p => p.scope),
-        ...validated.rules.map(r => r.scope),
-      ])
-    );
-
-    console.log(JSON.stringify({
-      message: 'Extraction updated successfully',
-      doc_id,
-      preferences: validated.preferences.length,
-      rules: validated.rules.length,
-      controls: validated.controls.length,
-      timestamp: new Date().toISOString(),
-    }));
-
-    return {
-      preferences: validated.preferences.length,
-      rules: validated.rules.length,
-      controls: validated.controls.length,
-      categories,
-    };
-  } catch (error) {
-    console.error(JSON.stringify({
-      message: 'Update extraction failed',
-      doc_id,
-      error: (error as Error).message,
-      timestamp: new Date().toISOString(),
-    }));
-
-    throw new ExtractionFailedError(`Update failed: ${(error as Error).message}`);
-  }
+  return {
+    preferences: result.preferences.length,
+    rules: result.rules.length,
+    controls: result.controls.length,
+    categories: [...categories],
+  };
 }

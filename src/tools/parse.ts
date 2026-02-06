@@ -1,173 +1,112 @@
 /**
- * Document Parsing Tools
+ * Document Parsing – DOCX, PDF, and JSON support
  *
- * Supports DOCX, PDF, and JSON formats
+ * Accepts base64-encoded document content, extracts raw text,
+ * stores the document record in the database, and returns a doc_id.
  */
 
 import mammoth from 'mammoth';
 import pdfParse from 'pdf-parse';
 import { v4 as uuidv4 } from 'uuid';
-import { getDatabase } from '../db/client';
-import { ParseResult, ParseError } from '../types';
+import { insertDocument } from '../database/db.js';
+import type { ParseResult, ExtractionResult } from '../types.js';
+import { ParseError } from '../types.js';
 
-/**
- * Parse client context document
- *
- * @param filename - Name of the uploaded file
- * @param content - Base64-encoded file content
- * @returns Parse result with doc_id
- */
-export async function parseContent(
-  filename: string,
-  content: string
-): Promise<ParseResult> {
-  // Decode base64 content
-  const buffer = Buffer.from(content, 'base64');
+// In-memory store for parsed text (keyed by doc_id) so extraction can use it
+const parsedTexts = new Map<string, string>();
 
-  // Determine file type
-  const extension = filename.toLowerCase().split('.').pop();
-
-  let parsedText: string;
-  let sections: string[];
-
-  try {
-    switch (extension) {
-      case 'docx':
-        parsedText = await parseDocx(buffer);
-        sections = splitIntoSections(parsedText);
-        break;
-
-      case 'pdf':
-        parsedText = await parsePdf(buffer);
-        sections = splitIntoSections(parsedText);
-        break;
-
-      case 'json':
-        parsedText = await parseJson(buffer);
-        sections = [parsedText]; // JSON is single section
-        break;
-
-      default:
-        throw new ParseError(
-          `Unsupported file format: ${extension}. Supported formats: DOCX, PDF, JSON`
-        );
-    }
-
-    // Generate document ID
-    const doc_id = `ctx_${uuidv4()}`;
-
-    // Store document in database
-    const db = getDatabase();
-    db.insertDocument(doc_id, filename);
-
-    // Store parsed sections temporarily (in-memory or temp file)
-    // For now, we'll store the full text as a single "section" in a temp location
-    // The extraction logic will read this
-    storeParsedSections(doc_id, sections);
-
-    return {
-      doc_id,
-      filename,
-      sections_parsed: sections.length,
-    };
-  } catch (error) {
-    if (error instanceof ParseError) {
-      throw error;
-    }
-    throw new ParseError(`Failed to parse document: ${(error as Error).message}`);
-  }
+export function getParsedText(docId: string): string | undefined {
+  return parsedTexts.get(docId);
 }
 
-/**
- * Parse DOCX file using mammoth
- */
+export function clearParsedText(docId: string): void {
+  parsedTexts.delete(docId);
+}
+
+export function clearAllParsedTexts(): void {
+  parsedTexts.clear();
+}
+
+export async function parseDocument(
+  filename: string,
+  contentBase64: string
+): Promise<ParseResult> {
+  const ext = filename.toLowerCase().split('.').pop();
+  const buffer = Buffer.from(contentBase64, 'base64');
+
+  let text: string;
+
+  switch (ext) {
+    case 'docx':
+      text = await parseDocx(buffer);
+      break;
+    case 'pdf':
+      text = await parsePdf(buffer);
+      break;
+    case 'json':
+      text = parseJson(buffer);
+      break;
+    default:
+      throw new ParseError(`Unsupported file format: .${ext}. Supported: .docx, .pdf, .json`);
+  }
+
+  if (!text.trim()) {
+    throw new ParseError('Document appears to be empty – no text content extracted.');
+  }
+
+  const docId = uuidv4();
+
+  // Store in database
+  insertDocument(docId, filename);
+
+  // Keep parsed text in memory for extraction
+  parsedTexts.set(docId, text);
+
+  // Count sections (rough: split by double newlines)
+  const sections = text.split(/\n\s*\n/).filter((s) => s.trim().length > 0);
+
+  return {
+    doc_id: docId,
+    filename,
+    sections_parsed: sections.length,
+  };
+}
+
 async function parseDocx(buffer: Buffer): Promise<string> {
   try {
     const result = await mammoth.extractRawText({ buffer });
     return result.value;
-  } catch (error) {
-    throw new ParseError(`DOCX parsing failed: ${(error as Error).message}`);
+  } catch (err) {
+    throw new ParseError(`Failed to parse DOCX: ${(err as Error).message}`);
   }
 }
 
-/**
- * Parse PDF file using pdf-parse
- */
 async function parsePdf(buffer: Buffer): Promise<string> {
   try {
-    const data = await pdfParse(buffer);
-    return data.text;
-  } catch (error) {
-    throw new ParseError(`PDF parsing failed: ${(error as Error).message}`);
+    const result = await pdfParse(buffer);
+    return result.text;
+  } catch (err) {
+    throw new ParseError(`Failed to parse PDF: ${(err as Error).message}`);
   }
 }
 
-/**
- * Parse JSON file
- */
-async function parseJson(buffer: Buffer): Promise<string> {
+function parseJson(buffer: Buffer): string {
   try {
-    const jsonStr = buffer.toString('utf-8');
-    const parsed = JSON.parse(jsonStr);
+    const content = buffer.toString('utf-8');
+    const parsed = JSON.parse(content);
 
-    // If already structured extraction format, return as-is
-    if (parsed.preferences && parsed.rules && parsed.controls) {
-      return jsonStr;
+    // If it's already an ExtractionResult, stringify for the extraction step
+    if (parsed.preferences || parsed.rules || parsed.controls) {
+      return JSON.stringify(parsed, null, 2);
     }
 
-    // Otherwise, stringify for extraction
+    // If it has a text/content field, extract that
+    if (typeof parsed.text === 'string') return parsed.text;
+    if (typeof parsed.content === 'string') return parsed.content;
+
+    // Fallback: stringify everything
     return JSON.stringify(parsed, null, 2);
-  } catch (error) {
-    throw new ParseError(`JSON parsing failed: ${(error as Error).message}`);
+  } catch (err) {
+    throw new ParseError(`Failed to parse JSON: ${(err as Error).message}`);
   }
-}
-
-/**
- * Split document text into logical sections
- *
- * Uses common section markers (headers, double newlines, etc.)
- */
-function splitIntoSections(text: string): string[] {
-  // Split by common section markers
-  const sections = text
-    .split(/\n\s*\n/) // Double newlines
-    .map(s => s.trim())
-    .filter(s => s.length > 0);
-
-  // If no clear sections, return as single section
-  if (sections.length === 0) {
-    return [text];
-  }
-
-  return sections;
-}
-
-/**
- * Store parsed sections for retrieval during extraction
- *
- * In production, this could use tmpfs or in-memory cache
- * For simplicity, we'll use a simple in-memory Map
- */
-const parsedSectionsCache = new Map<string, string[]>();
-
-function storeParsedSections(doc_id: string, sections: string[]): void {
-  parsedSectionsCache.set(doc_id, sections);
-}
-
-/**
- * Retrieve parsed sections for a document
- */
-export function getParsedSections(doc_id: string): string[] {
-  const sections = parsedSectionsCache.get(doc_id);
-  if (!sections) {
-    throw new ParseError(`No parsed sections found for document: ${doc_id}`);
-  }
-  return sections;
-}
-
-/**
- * Clear parsed sections from cache (cleanup)
- */
-export function clearParsedSections(doc_id: string): void {
-  parsedSectionsCache.delete(doc_id);
 }

@@ -1,144 +1,97 @@
 /**
- * LLM-based Context Extraction
+ * Extraction Pipeline – LLM-powered context extraction
  *
- * Extracts structured Preferences/Rules/Controls from documents using Claude
+ * Uses the Anthropic API to extract Preferences, Rules, and Controls
+ * from parsed document text. Handles chunking for large documents
+ * and stores results in the database.
  */
 
 import Anthropic from '@anthropic-ai/sdk';
-import { getDatabase } from '../db/client';
-import { getParsedSections, clearParsedSections } from './parse';
-import { EXTRACTION_PROMPT, estimateTokens, MAX_CHUNK_TOKENS } from '../extraction/prompt';
-import { validateExtraction, deduplicateControls } from '../extraction/validators';
-import { chunkSections, mergeExtractionResults } from '../extraction/chunking';
-import {
-  ExtractionSummary,
-  ExtractionError,
-  ExtractionFailedError,
-  DocumentNotFoundError,
-} from '../types';
+import { EXTRACTION_PROMPT } from '../extraction/prompt.js';
+import { validateExtractionResult } from '../extraction/validators.js';
+import { needsChunking, chunkDocument, mergeExtractionResults } from '../extraction/chunking.js';
+import { getDocument, insertExtractionResult, deleteEntriesForDocument } from '../database/db.js';
+import { getParsedText, clearParsedText } from './parse.js';
+import type { ExtractionResult, ExtractionSummary } from '../types.js';
+import { DocumentNotFoundError, ExtractionFailedError } from '../types.js';
 
-// Initialize Anthropic client
-const anthropic = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
+const MODEL = process.env.EXTRACTION_MODEL || 'claude-sonnet-4-20250514';
 
-const MODEL = 'claude-sonnet-4-5-20250929';
-const TEMPERATURE = 0.0; // Deterministic extraction
-const MAX_TOKENS = 8000;
+let anthropicClient: Anthropic | null = null;
 
-/**
- * Extract context from parsed document
- */
-export async function extractContext(
-  doc_id: string
-): Promise<ExtractionSummary | ExtractionError> {
-  // Verify document exists
-  const db = getDatabase();
-  const document = db.getDocument(doc_id);
-
-  if (!document) {
-    throw new DocumentNotFoundError(doc_id);
+function getClient(): Anthropic {
+  if (!anthropicClient) {
+    anthropicClient = new Anthropic();
+    // Uses ANTHROPIC_API_KEY env var by default
   }
-
-  try {
-    // Load parsed sections
-    const sections = getParsedSections(doc_id);
-    const fullText = sections.join('\n\n');
-
-    // Check if document exceeds context window
-    const totalTokens = estimateTokens(fullText);
-
-    let extractedData: any;
-
-    if (totalTokens > MAX_CHUNK_TOKENS) {
-      console.log(JSON.stringify({
-        message: 'Document exceeds context window, using chunked extraction',
-        doc_id,
-        estimated_tokens: totalTokens,
-        timestamp: new Date().toISOString(),
-      }));
-
-      extractedData = await extractChunked(sections);
-    } else {
-      extractedData = await extractSingle(fullText);
-    }
-
-    // Check if document contains no extractable context
-    if (
-      (!extractedData.preferences || extractedData.preferences.length === 0) &&
-      (!extractedData.rules || extractedData.rules.length === 0) &&
-      (!extractedData.controls || extractedData.controls.length === 0)
-    ) {
-      return {
-        status: 'no_context_found',
-        message: "Document doesn't appear to contain policies, preferences, or controls. Expected sections about risk appetite, security policies, or existing controls.",
-        suggestions: [
-          'Check document format',
-          'Ensure relevant sections are included',
-          'Verify document contains security-related content',
-        ],
-      };
-    }
-
-    // Validate and normalize
-    const validated = validateExtraction(extractedData);
-
-    // Store in database
-    db.insertContextEntries(doc_id, validated);
-
-    // Clear parsed sections from cache
-    clearParsedSections(doc_id);
-
-    // Get unique scopes/categories
-    const categories = Array.from(
-      new Set([
-        ...validated.preferences.map(p => p.scope),
-        ...validated.rules.map(r => r.scope),
-      ])
-    );
-
-    console.log(JSON.stringify({
-      message: 'Extraction completed successfully',
-      doc_id,
-      preferences: validated.preferences.length,
-      rules: validated.rules.length,
-      controls: validated.controls.length,
-      timestamp: new Date().toISOString(),
-    }));
-
-    return {
-      preferences: validated.preferences.length,
-      rules: validated.rules.length,
-      controls: validated.controls.length,
-      categories,
-    };
-  } catch (error) {
-    console.error(JSON.stringify({
-      message: 'Extraction failed',
-      doc_id,
-      error: (error as Error).message,
-      timestamp: new Date().toISOString(),
-    }));
-
-    if (error instanceof DocumentNotFoundError) {
-      throw error;
-    }
-
-    throw new ExtractionFailedError(`Extraction failed: ${(error as Error).message}`);
-  }
+  return anthropicClient;
 }
 
-/**
- * Extract from a single document (fits in context window)
- */
-async function extractSingle(documentText: string): Promise<any> {
-  const prompt = EXTRACTION_PROMPT.replace('{{DOCUMENT_CONTENT}}', documentText);
+export async function extractContext(docId: string): Promise<ExtractionSummary> {
+  // Verify document exists
+  const doc = getDocument(docId);
+  if (!doc) {
+    throw new DocumentNotFoundError(docId);
+  }
+
+  // Get parsed text
+  const text = getParsedText(docId);
+  if (!text) {
+    throw new ExtractionFailedError(
+      `No parsed text found for document ${docId}. Did you call parse_document first?`
+    );
+  }
+
+  let result: ExtractionResult;
+
+  if (needsChunking(text)) {
+    // Process in chunks
+    const chunks = chunkDocument(text);
+    console.error(`Document requires chunking: ${chunks.length} chunks`);
+
+    const chunkResults: ExtractionResult[] = [];
+    for (let i = 0; i < chunks.length; i++) {
+      console.error(`Extracting chunk ${i + 1}/${chunks.length}...`);
+      const chunkResult = await extractFromText(chunks[i]);
+      chunkResults.push(chunkResult);
+    }
+
+    result = mergeExtractionResults(chunkResults);
+  } else {
+    result = await extractFromText(text);
+  }
+
+  // Clear any previous extraction for this document
+  deleteEntriesForDocument(docId);
+
+  // Store results in database (triggers handle FTS5 indexing)
+  insertExtractionResult(docId, result);
+
+  // Free parsed text from memory
+  clearParsedText(docId);
+
+  // Collect unique scopes as categories
+  const categories = new Set<string>();
+  for (const p of result.preferences) if (p.scope) categories.add(p.scope);
+  for (const r of result.rules) if (r.scope) categories.add(r.scope);
+  for (const c of result.controls) if (c.coverage) categories.add(c.coverage);
+
+  return {
+    preferences: result.preferences.length,
+    rules: result.rules.length,
+    controls: result.controls.length,
+    categories: [...categories],
+  };
+}
+
+async function extractFromText(text: string): Promise<ExtractionResult> {
+  const prompt = EXTRACTION_PROMPT.replace('{{DOCUMENT_CONTENT}}', text);
 
   try {
-    const response = await anthropic.messages.create({
+    const client = getClient();
+    const response = await client.messages.create({
       model: MODEL,
-      max_tokens: MAX_TOKENS,
-      temperature: TEMPERATURE,
+      max_tokens: 4096,
       messages: [
         {
           role: 'user',
@@ -147,62 +100,38 @@ async function extractSingle(documentText: string): Promise<any> {
       ],
     });
 
-    // Extract text from response
-    const contentBlock = response.content[0];
-    if (contentBlock.type !== 'text') {
-      throw new Error('Unexpected response format from LLM');
+    // Extract text content from response
+    const textBlock = response.content.find((block) => block.type === 'text');
+    if (!textBlock || textBlock.type !== 'text') {
+      throw new ExtractionFailedError('No text response from extraction model');
     }
 
-    const text = contentBlock.text;
+    // Parse JSON from response (handle markdown code blocks)
+    const jsonStr = extractJson(textBlock.text);
+    const raw = JSON.parse(jsonStr);
 
-    // Parse JSON from response
-    // LLM might wrap JSON in markdown code blocks
-    const jsonMatch = text.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) || [null, text];
-    const jsonStr = jsonMatch[1] || text;
-
-    return JSON.parse(jsonStr);
-  } catch (error) {
-    if (error instanceof Anthropic.APIError) {
-      throw new ExtractionFailedError(
-        `Anthropic API error: ${error.message} (status: ${error.status})`
-      );
-    }
-
-    throw new ExtractionFailedError(`LLM extraction failed: ${(error as Error).message}`);
+    return validateExtractionResult(raw);
+  } catch (err) {
+    if (err instanceof ExtractionFailedError) throw err;
+    throw new ExtractionFailedError(`Extraction failed: ${(err as Error).message}`);
   }
 }
 
 /**
- * Extract from large document using chunking
+ * Extract JSON from a response that may include markdown code fences.
  */
-async function extractChunked(sections: string[]): Promise<any> {
-  const chunks = chunkSections(sections);
-
-  console.log(JSON.stringify({
-    message: 'Extracting from chunks',
-    total_chunks: chunks.length,
-    timestamp: new Date().toISOString(),
-  }));
-
-  const results: any[] = [];
-
-  for (let i = 0; i < chunks.length; i++) {
-    console.log(JSON.stringify({
-      message: `Extracting chunk ${i + 1}/${chunks.length}`,
-      timestamp: new Date().toISOString(),
-    }));
-
-    const chunkResult = await extractSingle(chunks[i]);
-    results.push(chunkResult);
+function extractJson(text: string): string {
+  // Try to find JSON in code blocks first
+  const codeBlockMatch = text.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/);
+  if (codeBlockMatch) {
+    return codeBlockMatch[1].trim();
   }
 
-  // Merge results
-  const merged = mergeExtractionResults(results);
-
-  // Deduplicate controls
-  if (merged.controls && merged.controls.length > 0) {
-    merged.controls = deduplicateControls(merged.controls);
+  // Try to find raw JSON object
+  const jsonMatch = text.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    return jsonMatch[0];
   }
 
-  return merged;
+  throw new ExtractionFailedError('Could not find JSON in extraction response');
 }

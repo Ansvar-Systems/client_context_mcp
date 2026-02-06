@@ -1,222 +1,137 @@
 /**
- * Extraction Validators
+ * Extraction Result Validators
  *
- * Schema validation and normalization for extracted context
+ * Lightweight structural validation for LLM-extracted JSON.
+ * Ensures required fields are present and have correct types/enum values.
  */
 
-import {
+import type {
   ExtractionResult,
   Preference,
   Rule,
   Control,
   ConfidenceLevel,
+  ControlType,
   ControlStatus,
-} from '../types';
+} from '../types.js';
 
-/**
- * Validate and normalize extraction result
- */
-export function validateExtraction(extracted: any): ExtractionResult {
-  if (!extracted || typeof extracted !== 'object') {
-    throw new Error('Invalid extraction result: must be an object');
+const CONFIDENCE_LEVELS: ConfidenceLevel[] = ['high', 'medium', 'low'];
+const CONTROL_TYPES: ControlType[] = ['technical', 'procedural', 'physical'];
+const CONTROL_STATUSES: ControlStatus[] = ['operational', 'partial', 'planned'];
+
+export function validateExtractionResult(raw: unknown): ExtractionResult {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Extraction result must be an object');
   }
 
-  const preferences = validatePreferences(extracted.preferences || []);
-  const rules = validateRules(extracted.rules || []);
-  const controls = validateControls(extracted.controls || []);
+  const obj = raw as Record<string, unknown>;
 
-  return { preferences, rules, controls };
+  return {
+    preferences: validateArray(obj.preferences, validatePreference, 'preference'),
+    rules: validateArray(obj.rules, validateRule, 'rule'),
+    controls: validateArray(obj.controls, validateControl, 'control'),
+  };
 }
 
-/**
- * Validate preferences array
- */
-function validatePreferences(preferences: any[]): Preference[] {
-  if (!Array.isArray(preferences)) {
-    throw new Error('Preferences must be an array');
-  }
-
-  return preferences.map((pref, index) => {
-    if (!pref.statement || typeof pref.statement !== 'string') {
-      throw new Error(`Preference ${index}: missing or invalid statement`);
-    }
-
-    if (!pref.scope || typeof pref.scope !== 'string') {
-      throw new Error(`Preference ${index}: missing or invalid scope`);
-    }
-
-    return {
-      statement: pref.statement,
-      scope: pref.scope,
-      primary_choice: pref.primary_choice || undefined,
-      acceptable_alternatives: Array.isArray(pref.acceptable_alternatives)
-        ? pref.acceptable_alternatives
-        : undefined,
-      binding: 'soft' as const,
-      source: pref.source || undefined,
-      confidence: normalizeConfidence(pref.confidence),
-      conflicts_with: pref.conflicts_with || undefined,
-    };
-  });
-}
-
-/**
- * Validate rules array
- */
-function validateRules(rules: any[]): Rule[] {
-  if (!Array.isArray(rules)) {
-    throw new Error('Rules must be an array');
-  }
-
-  return rules.map((rule, index) => {
-    if (!rule.statement || typeof rule.statement !== 'string') {
-      throw new Error(`Rule ${index}: missing or invalid statement`);
-    }
-
-    if (!rule.scope || typeof rule.scope !== 'string') {
-      throw new Error(`Rule ${index}: missing or invalid scope`);
-    }
-
-    return {
-      statement: rule.statement,
-      scope: rule.scope,
-      binding: normalizeBinding(rule.binding),
-      source: rule.source || undefined,
-      confidence: normalizeConfidence(rule.confidence),
-      conflicts_with: rule.conflicts_with || undefined,
-    };
-  });
-}
-
-/**
- * Validate controls array
- */
-function validateControls(controls: any[]): Control[] {
-  if (!Array.isArray(controls)) {
-    throw new Error('Controls must be an array');
-  }
-
-  return controls.map((control, index) => {
-    if (!control.control_name || typeof control.control_name !== 'string') {
-      throw new Error(`Control ${index}: missing or invalid control_name`);
-    }
-
-    if (!control.description || typeof control.description !== 'string') {
-      throw new Error(`Control ${index}: missing or invalid description`);
-    }
-
-    return {
-      control_name: control.control_name,
-      control_type: normalizeControlType(control.control_type),
-      coverage: control.coverage || 'unknown',
-      status: normalizeControlStatus(control.status),
-      description: control.description,
-      aliases: normalizeAliases(control.control_name, control.aliases),
-      confidence: normalizeConfidence(control.confidence),
-    };
-  });
-}
-
-/**
- * Normalize confidence level
- */
-function normalizeConfidence(confidence: any): ConfidenceLevel {
-  const validLevels: ConfidenceLevel[] = ['high', 'medium', 'low'];
-
-  if (validLevels.includes(confidence)) {
-    return confidence;
-  }
-
-  // Default to medium
-  return 'medium';
-}
-
-/**
- * Normalize binding type for rules
- */
-function normalizeBinding(binding: any): 'mandatory' | 'recommended' {
-  if (binding === 'recommended') {
-    return 'recommended';
-  }
-
-  // Default to mandatory (conservative)
-  return 'mandatory';
-}
-
-/**
- * Normalize control type
- */
-function normalizeControlType(type: any): 'technical' | 'procedural' | 'physical' {
-  const validTypes = ['technical', 'procedural', 'physical'];
-
-  if (validTypes.includes(type)) {
-    return type;
-  }
-
-  // Default to technical
-  return 'technical';
-}
-
-/**
- * Normalize control status
- */
-function normalizeControlStatus(status: any): ControlStatus {
-  const validStatuses: ControlStatus[] = ['operational', 'partial', 'planned'];
-
-  if (validStatuses.includes(status)) {
-    return status;
-  }
-
-  // Default to partial (conservative)
-  return 'partial';
-}
-
-/**
- * Normalize aliases array
- */
-function normalizeAliases(controlName: string, aliases: any): string[] {
-  if (!aliases || !Array.isArray(aliases)) {
-    return [controlName];
-  }
-
-  // Ensure control name is included
-  const aliasSet = new Set([controlName, ...aliases]);
-  return Array.from(aliasSet);
-}
-
-/**
- * Deduplicate controls by name and aliases
- */
-export function deduplicateControls(controls: Control[]): Control[] {
-  const seen = new Map<string, Control>();
-
-  for (const control of controls) {
-    const key = control.control_name.toLowerCase();
-
-    // Check if we've seen this control or any of its aliases
-    let isDuplicate = false;
-
-    for (const [existingKey, existingControl] of seen.entries()) {
-      // Check if control name matches any existing alias
-      const matchesExisting = existingControl.aliases.some(
-        alias => alias.toLowerCase() === control.control_name.toLowerCase()
-      );
-
-      // Check if any alias matches existing control name
-      const matchesNew = control.aliases.some(
-        alias => alias.toLowerCase() === existingControl.control_name.toLowerCase()
-      );
-
-      if (matchesExisting || matchesNew) {
-        isDuplicate = true;
-        break;
-      }
-    }
-
-    if (!isDuplicate) {
-      seen.set(key, control);
+function validateArray<T>(
+  arr: unknown,
+  validator: (item: unknown, index: number) => T,
+  label: string
+): T[] {
+  if (!Array.isArray(arr)) return [];
+  const results: T[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    try {
+      results.push(validator(arr[i], i));
+    } catch (err) {
+      // Skip invalid items rather than failing the whole extraction
+      console.error(`Skipping invalid ${label}[${i}]: ${(err as Error).message}`);
     }
   }
+  return results;
+}
 
-  return Array.from(seen.values());
+function validatePreference(item: unknown, _index: number): Preference {
+  const obj = requireObject(item);
+  return {
+    statement: requireString(obj, 'statement'),
+    scope: requireString(obj, 'scope'),
+    primary_choice: optionalString(obj, 'primary_choice'),
+    acceptable_alternatives: optionalStringArray(obj, 'acceptable_alternatives'),
+    binding: 'soft',
+    source: optionalString(obj, 'source'),
+    confidence: validateEnum(obj, 'confidence', CONFIDENCE_LEVELS, 'medium'),
+    conflicts_with: optionalString(obj, 'conflicts_with'),
+  };
+}
+
+function validateRule(item: unknown, _index: number): Rule {
+  const obj = requireObject(item);
+  const binding = obj.binding === 'mandatory' ? 'mandatory' : 'recommended';
+  return {
+    statement: requireString(obj, 'statement'),
+    scope: requireString(obj, 'scope'),
+    binding,
+    source: optionalString(obj, 'source'),
+    confidence: validateEnum(obj, 'confidence', CONFIDENCE_LEVELS, 'medium'),
+    conflicts_with: optionalString(obj, 'conflicts_with'),
+  };
+}
+
+function validateControl(item: unknown, _index: number): Control {
+  const obj = requireObject(item);
+  return {
+    control_name: requireString(obj, 'control_name'),
+    control_type: validateEnum(obj, 'control_type', CONTROL_TYPES, 'technical'),
+    coverage: requireString(obj, 'coverage'),
+    status: validateEnum(obj, 'status', CONTROL_STATUSES, 'operational'),
+    description: requireString(obj, 'description'),
+    aliases: optionalStringArray(obj, 'aliases') || [],
+    confidence: validateEnum(obj, 'confidence', CONFIDENCE_LEVELS, 'medium'),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function requireObject(val: unknown): Record<string, unknown> {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) {
+    throw new Error('Expected an object');
+  }
+  return val as Record<string, unknown>;
+}
+
+function requireString(obj: Record<string, unknown>, key: string): string {
+  const val = obj[key];
+  if (typeof val !== 'string' || !val.trim()) {
+    throw new Error(`Missing required string field: ${key}`);
+  }
+  return val.trim();
+}
+
+function optionalString(obj: Record<string, unknown>, key: string): string | undefined {
+  const val = obj[key];
+  if (val === undefined || val === null) return undefined;
+  if (typeof val !== 'string') return undefined;
+  return val.trim() || undefined;
+}
+
+function optionalStringArray(obj: Record<string, unknown>, key: string): string[] | undefined {
+  const val = obj[key];
+  if (!Array.isArray(val)) return undefined;
+  return val.filter((v): v is string => typeof v === 'string').map((s) => s.trim());
+}
+
+function validateEnum<T extends string>(
+  obj: Record<string, unknown>,
+  key: string,
+  allowed: T[],
+  defaultValue: T
+): T {
+  const val = obj[key];
+  if (typeof val === 'string' && allowed.includes(val as T)) {
+    return val as T;
+  }
+  return defaultValue;
 }

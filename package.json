@@ -1,12 +1,18 @@
 {
   "name": "client-context-mcp",
   "version": "0.1.0",
+  "type": "module",
   "description": "MCP server for extracting and querying organization-specific security context (risk appetite, policies, existing controls)",
-  "main": "dist/server.js",
+  "main": "dist/index.js",
+  "bin": {
+    "client-context-mcp": "./dist/index.js"
+  },
   "scripts": {
-    "dev": "ts-node src/server.ts",
-    "build": "tsc",
-    "start": "node dist/server.js",
+    "build": "tsc && cp src/database/schema.sql dist/database/schema.sql && chmod +x dist/index.js dist/http-server.js",
+    "start": "node dist/index.js",
+    "start:http": "node dist/http-server.js",
+    "dev": "tsx --watch src/index.ts",
+    "dev:http": "tsx --watch src/http-server.ts",
     "test": "jest",
     "test:watch": "jest --watch",
     "lint": "eslint src/",
@@ -23,17 +29,20 @@
   "license": "UNLICENSED",
   "dependencies": {
     "@anthropic-ai/sdk": "^0.52.0",
-    "better-sqlite3": "^11.0.0",
+    "@modelcontextprotocol/sdk": "^1.0.4",
+    "better-sqlite3": "^11.7.0",
     "express": "^4.18.2",
     "mammoth": "^1.6.0",
     "pdf-parse": "^1.1.1",
-    "uuid": "^9.0.0"
+    "uuid": "^9.0.0",
+    "zod": "^3.22.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.8",
     "@types/express": "^4.17.21",
     "@types/jest": "^29.5.11",
     "@types/node": "^20.10.0",
+    "@types/pdf-parse": "^1.1.4",
     "@types/uuid": "^9.0.7",
     "@typescript-eslint/eslint-plugin": "^6.13.0",
     "@typescript-eslint/parser": "^6.13.0",
@@ -41,7 +50,7 @@
     "jest": "^29.7.0",
     "prettier": "^3.1.0",
     "ts-jest": "^29.1.1",
-    "ts-node": "^10.9.2",
+    "tsx": "^4.7.0",
     "typescript": "^5.3.2"
   },
   "engines": {

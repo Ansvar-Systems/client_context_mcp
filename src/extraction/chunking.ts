@@ -1,73 +1,68 @@
 /**
  * Document Chunking for Large Documents
  *
- * Handles documents that exceed the LLM context window
+ * Splits documents that exceed the token limit into overlapping chunks,
+ * preserving paragraph boundaries. Used by the extraction pipeline
+ * to process documents that are too large for a single LLM call.
  */
 
-import { estimateTokens, TARGET_CHUNK_SIZE } from './prompt';
+import { estimateTokens, TARGET_CHUNK_SIZE, MAX_CHUNK_TOKENS } from './prompt.js';
+import type { ExtractionResult, Control } from '../types.js';
+
+const OVERLAP_TOKENS = 200; // Overlap between chunks to avoid cutting mid-context
 
 /**
- * Split sections into chunks of target size
- *
- * @param sections - Array of document sections
- * @param targetTokens - Target chunk size in tokens
- * @returns Array of text chunks
+ * Determine whether a document needs chunking based on estimated token count.
  */
-export function chunkSections(sections: string[], targetTokens: number = TARGET_CHUNK_SIZE): string[] {
+export function needsChunking(text: string): boolean {
+  return estimateTokens(text) > MAX_CHUNK_TOKENS;
+}
+
+/**
+ * Split text into chunks respecting paragraph boundaries.
+ * Each chunk targets TARGET_CHUNK_SIZE tokens with OVERLAP_TOKENS overlap.
+ */
+export function chunkDocument(text: string): string[] {
+  const paragraphs = text.split(/\n\s*\n/);
   const chunks: string[] = [];
   let currentChunk: string[] = [];
   let currentTokens = 0;
 
-  for (const section of sections) {
-    const sectionTokens = estimateTokens(section);
+  for (const para of paragraphs) {
+    const paraTokens = estimateTokens(para);
 
-    // If single section exceeds target, split it
-    if (sectionTokens > targetTokens) {
-      // Flush current chunk
+    // If a single paragraph exceeds the target, add it as its own chunk
+    if (paraTokens > TARGET_CHUNK_SIZE) {
       if (currentChunk.length > 0) {
         chunks.push(currentChunk.join('\n\n'));
         currentChunk = [];
         currentTokens = 0;
       }
-
-      // Split large section by paragraphs
-      const paragraphs = section.split(/\n\s*\n/);
-      let tempChunk: string[] = [];
-      let tempTokens = 0;
-
-      for (const para of paragraphs) {
-        const paraTokens = estimateTokens(para);
-
-        if (tempTokens + paraTokens > targetTokens && tempChunk.length > 0) {
-          chunks.push(tempChunk.join('\n\n'));
-          tempChunk = [para];
-          tempTokens = paraTokens;
-        } else {
-          tempChunk.push(para);
-          tempTokens += paraTokens;
-        }
-      }
-
-      if (tempChunk.length > 0) {
-        chunks.push(tempChunk.join('\n\n'));
-      }
-
+      chunks.push(para);
       continue;
     }
 
-    // Check if adding this section would exceed target
-    if (currentTokens + sectionTokens > targetTokens && currentChunk.length > 0) {
-      // Flush current chunk
+    if (currentTokens + paraTokens > TARGET_CHUNK_SIZE && currentChunk.length > 0) {
       chunks.push(currentChunk.join('\n\n'));
-      currentChunk = [section];
-      currentTokens = sectionTokens;
+
+      // Keep last few paragraphs for overlap
+      const overlap: string[] = [];
+      let overlapTokens = 0;
+      for (let i = currentChunk.length - 1; i >= 0; i--) {
+        const t = estimateTokens(currentChunk[i]);
+        if (overlapTokens + t > OVERLAP_TOKENS) break;
+        overlap.unshift(currentChunk[i]);
+        overlapTokens += t;
+      }
+
+      currentChunk = [...overlap, para];
+      currentTokens = overlapTokens + paraTokens;
     } else {
-      currentChunk.push(section);
-      currentTokens += sectionTokens;
+      currentChunk.push(para);
+      currentTokens += paraTokens;
     }
   }
 
-  // Flush final chunk
   if (currentChunk.length > 0) {
     chunks.push(currentChunk.join('\n\n'));
   }
@@ -76,26 +71,54 @@ export function chunkSections(sections: string[], targetTokens: number = TARGET_
 }
 
 /**
- * Merge extraction results from multiple chunks
+ * Merge multiple extraction results from chunked processing.
+ * Deduplicates controls by control_name (case-insensitive),
+ * keeping the entry with the highest confidence.
  */
-export function mergeExtractionResults(results: any[]): any {
-  const merged = {
-    preferences: [] as any[],
-    rules: [] as any[],
-    controls: [] as any[],
+export function mergeExtractionResults(results: ExtractionResult[]): ExtractionResult {
+  const merged: ExtractionResult = {
+    preferences: [],
+    rules: [],
+    controls: [],
   };
 
   for (const result of results) {
-    if (result.preferences) {
-      merged.preferences.push(...result.preferences);
-    }
-    if (result.rules) {
-      merged.rules.push(...result.rules);
-    }
-    if (result.controls) {
-      merged.controls.push(...result.controls);
+    merged.preferences.push(...result.preferences);
+    merged.rules.push(...result.rules);
+    merged.controls.push(...result.controls);
+  }
+
+  // Deduplicate controls by control_name
+  merged.controls = deduplicateControls(merged.controls);
+
+  return merged;
+}
+
+const CONFIDENCE_RANK: Record<string, number> = { high: 3, medium: 2, low: 1 };
+
+function deduplicateControls(controls: Control[]): Control[] {
+  const seen = new Map<string, Control>();
+
+  for (const ctrl of controls) {
+    const key = ctrl.control_name.toLowerCase();
+    const existing = seen.get(key);
+
+    if (!existing) {
+      seen.set(key, ctrl);
+    } else {
+      // Keep the one with higher confidence
+      const existingRank = CONFIDENCE_RANK[existing.confidence] || 0;
+      const newRank = CONFIDENCE_RANK[ctrl.confidence] || 0;
+      if (newRank > existingRank) {
+        // Merge aliases from both
+        const allAliases = [...new Set([...existing.aliases, ...ctrl.aliases])];
+        seen.set(key, { ...ctrl, aliases: allAliases });
+      } else {
+        // Merge aliases into existing
+        existing.aliases = [...new Set([...existing.aliases, ...ctrl.aliases])];
+      }
     }
   }
 
-  return merged;
+  return [...seen.values()];
 }

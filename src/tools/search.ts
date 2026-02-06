@@ -1,82 +1,43 @@
 /**
- * Search and Query Functions
+ * Query Interface – FTS5 search and control lookup
  *
- * Natural language search and control existence checks
+ * Thin wrappers around database operations that add input validation
+ * and format results for MCP tool responses.
  */
 
-import { getDatabase } from '../db/client';
-import { SearchResult, HasControlResult, Category } from '../types';
+import {
+  searchContext as dbSearch,
+  hasControl as dbHasControl,
+} from '../database/db.js';
+import type { Category, SearchResult, HasControlResult } from '../types.js';
 
-/**
- * Natural language search across client context
- *
- * @param query - Search query
- * @param category - Optional category filter
- * @returns Array of matching results with relevance scores
- */
-export async function searchClientContext(
+export function searchContext(
   query: string,
-  category?: Category
-): Promise<SearchResult[]> {
-  const db = getDatabase();
-
-  try {
-    const results = db.search(query, category);
-    return results;
-  } catch (error) {
-    console.error(JSON.stringify({
-      message: 'Search failed',
-      query,
-      category,
-      error: (error as Error).message,
-      timestamp: new Date().toISOString(),
-    }));
-
-    // Return empty array on error (non-fatal)
+  category?: string,
+  limit?: number
+): SearchResult[] {
+  if (!query || !query.trim()) {
     return [];
   }
+
+  const validCategory = validateCategory(category);
+  return dbSearch(query.trim(), validCategory, limit);
 }
 
-/**
- * Check if a specific control exists
- *
- * @param name - Control name to check
- * @returns Control existence result with details or suggestions
- */
-export async function hasControl(name: string): Promise<HasControlResult> {
-  const db = getDatabase();
-
-  try {
-    const result = db.hasControl(name);
-
-    if (result.exists && result.control) {
-      return {
-        exists: true,
-        control_name: result.control.control_name,
-        status: result.control.status,
-        coverage: result.control.coverage,
-        description: result.control.description,
-      };
-    }
-
+export function hasControl(name: string): HasControlResult {
+  if (!name || !name.trim()) {
     return {
       exists: false,
-      searched_for: name,
-      similar_controls: result.similar || [],
-    };
-  } catch (error) {
-    console.error(JSON.stringify({
-      message: 'Has control check failed',
-      name,
-      error: (error as Error).message,
-      timestamp: new Date().toISOString(),
-    }));
-
-    // Return not found on error
-    return {
-      exists: false,
-      searched_for: name,
+      searched_for: name || '',
       similar_controls: [],
     };
   }
+
+  return dbHasControl(name.trim());
+}
+
+function validateCategory(category?: string): Category | undefined {
+  if (!category) return undefined;
+  const valid: Category[] = ['preference', 'rule', 'control'];
+  return valid.includes(category as Category) ? (category as Category) : undefined;
 }
