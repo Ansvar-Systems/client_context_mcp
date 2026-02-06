@@ -6,6 +6,7 @@
  */
 
 import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { Preference, Rule, Control } from '../types.js';
 import { parseDocument } from './parse.js';
 import { extractContext } from './extract.js';
 import { searchContext, hasControl } from './search.js';
@@ -283,11 +284,11 @@ export async function handleToolCall(
 
       case 'update_extraction': {
         const corrections = args.corrections as {
-          preferences?: unknown[];
-          rules?: unknown[];
-          controls?: unknown[];
+          preferences?: Preference[];
+          rules?: Rule[];
+          controls?: Control[];
         };
-        const result = updateExtraction(args.doc_id as string, corrections as never);
+        const result = updateExtraction(args.doc_id as string, corrections);
         return {
           content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
         };

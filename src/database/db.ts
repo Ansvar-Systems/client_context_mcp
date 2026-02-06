@@ -148,6 +148,7 @@ export function insertControl(docId: string, control: Control): number {
     scope: control.coverage,
     source: undefined,
     confidence: control.confidence,
+    conflicts_with: undefined,
     metadata: JSON.stringify({
       control_name: control.control_name,
       control_type: control.control_type,
@@ -211,7 +212,7 @@ export function searchContext(
       statement: row.statement,
       scope: row.scope,
       source: row.source,
-      relevance: Math.abs(row.rank), // BM25 returns negative scores; lower = more relevant
+      relevance: Math.abs(row.rank), // BM25 returns negative scores; abs() makes higher = more relevant
       confidence: row.confidence,
     };
 
@@ -372,7 +373,6 @@ export function clearAllData(): ClearAllResponse {
 
   db.exec('DELETE FROM context_entries');
   db.exec('DELETE FROM documents');
-  db.exec('VACUUM');
 
   return {
     status: 'cleared',
