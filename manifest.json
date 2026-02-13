@@ -1,0 +1,49 @@
+{
+  "manifest_version": "0.3",
+  "name": "client-context-mcp",
+  "display_name": "Client Context MCP Server",
+  "version": "0.1.0",
+  "description": "MCP server for extracting and querying organization-specific security context (risk appetite, policies, existing controls)",
+  "author": {
+    "name": "Ansvar Systems",
+    "email": "hello@ansvar.eu",
+    "url": "https://ansvar.eu"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ansvar-Systems/client-context-mcp"
+  },
+  "homepage": "https://ansvar.eu",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "security",
+    "risk-assessment",
+    "compliance"
+  ],
+  "server": {
+    "type": "node",
+    "entry_point": "dist/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/dist/index.js"],
+      "env": {}
+    }
+  },
+  "tools": [
+    { "name": "parse_document" },
+    { "name": "extract_context" },
+    { "name": "search_context" },
+    { "name": "has_control" },
+    { "name": "get_context_metadata" },
+    { "name": "update_extraction" },
+    { "name": "clear_all_data" }
+  ],
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=18.0.0"
+    }
+  }
+}
