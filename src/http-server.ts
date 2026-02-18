@@ -84,13 +84,30 @@ async function main(): Promise<void> {
 
     // Health check
     if (url.pathname === '/health') {
+      let dbStatus = 'ok';
+      let entryCount = 0;
+      let docCount = 0;
+      try {
+        const db = getDatabase();
+        entryCount = (db.prepare('SELECT COUNT(*) as cnt FROM context_entries').get() as { cnt: number }).cnt;
+        docCount = (db.prepare('SELECT COUNT(*) as cnt FROM documents').get() as { cnt: number }).cnt;
+      } catch {
+        dbStatus = 'error';
+      }
+
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
-          status: 'ok',
+          status: dbStatus === 'ok' ? 'ok' : 'degraded',
           server: SERVER_NAME,
           version: SERVER_VERSION,
           sessions: sessions.size,
+          database: {
+            status: dbStatus,
+            documents: docCount,
+            context_entries: entryCount,
+          },
+          timestamp: new Date().toISOString(),
         })
       );
       return;

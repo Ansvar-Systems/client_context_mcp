@@ -1,0 +1,17 @@
+{
+  "name": "client-context-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for extracting and querying organization-specific security context from client documents",
+  "author": "Ansvar Systems",
+  "license": "UNLICENSED",
+  "transport": ["stdio", "streamable-http"],
+  "tools": [
+    "parse_document",
+    "extract_context",
+    "search_context",
+    "has_control",
+    "get_context_metadata",
+    "update_extraction",
+    "clear_all_data"
+  ]
+}

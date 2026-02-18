@@ -56,3 +56,15 @@ CREATE TRIGGER IF NOT EXISTS context_fts_update AFTER UPDATE ON context_entries 
     INSERT INTO context_fts(rowid, statement, scope, source)
     VALUES (NEW.id, NEW.statement, NEW.scope, NEW.source);
 END;
+
+-- Server metadata
+CREATE TABLE IF NOT EXISTS db_metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- Seed metadata
+INSERT OR IGNORE INTO db_metadata (key, value) VALUES ('schema_version', '1');
+INSERT OR IGNORE INTO db_metadata (key, value) VALUES ('server_name', 'client-context-mcp');
+INSERT OR IGNORE INTO db_metadata (key, value) VALUES ('data_type', 'ephemeral');
+INSERT OR IGNORE INTO db_metadata (key, value) VALUES ('domain', 'client-security-context');

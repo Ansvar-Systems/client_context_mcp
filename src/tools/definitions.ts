@@ -59,7 +59,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'parse_document',
     description:
-      'Upload and parse a client context document (DOCX, PDF, or JSON). Returns a doc_id for use with extract_context. Content must be base64-encoded.',
+      'Upload and parse a client context document (DOCX, PDF, or JSON) for subsequent extraction. Content must be base64-encoded. Returns a doc_id for use with extract_context. Call this BEFORE extract_context — extraction will fail without a prior parse. Do NOT use for plain text files; only .docx, .pdf, and .json extensions are supported. Empty documents will return an error.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -78,7 +78,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'extract_context',
     description:
-      'Extract Preferences, Rules, and Controls from a previously parsed document using LLM analysis. Requires parse_document to be called first. Returns extraction summary with counts and categories.',
+      'Extract Preferences, Rules, and Controls from a previously parsed document using LLM analysis. Requires ANTHROPIC_API_KEY environment variable and a prior call to parse_document. Returns extraction summary with counts per category. Large documents are automatically chunked. If extraction produces poor results, use update_extraction to correct them. Do NOT call this without first calling parse_document — it will fail with a "no parsed text" error.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -93,7 +93,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'search_context',
     description:
-      'Search across all extracted context using natural language. Uses FTS5 full-text search with BM25 relevance ranking. Returns matching Preferences, Rules, and Controls.',
+      'Search across all extracted context using natural language full-text search (FTS5 with BM25 ranking). Returns matching Preferences, Rules, and Controls sorted by relevance. Use this for broad queries like "encryption requirements" or "cloud vendor preferences". For checking whether a specific named control exists, use has_control instead. Returns empty array if no context has been extracted yet. Special characters in the query are automatically escaped.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -108,7 +108,8 @@ export const TOOLS: Tool[] = [
         },
         limit: {
           type: 'number',
-          description: 'Maximum number of results to return (default: 20).',
+          description: 'Maximum number of results to return.',
+          default: 20,
           minimum: 1,
           maximum: 100,
         },
@@ -119,7 +120,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'has_control',
     description:
-      'Check whether a specific security control exists in the extracted context. Matches against control names and aliases. Returns the control details if found, or similar controls as suggestions if not.',
+      'Check whether a specific named security control exists in the extracted context. Matches against control names and known aliases (case-insensitive). Returns full control details if found, or a list of similar control names as suggestions if not found. Use this for precise control lookups like "MFA" or "WAF". For broader searches, use search_context instead. Returns exists: false with empty suggestions if no context has been extracted.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -134,7 +135,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'get_context_metadata',
     description:
-      'Get a summary of all available context: counts of preferences/rules/controls, full control inventory with status, and list of scope categories. Use this for discovery before searching.',
+      'Get a summary of all available extracted context: counts of preferences, rules, and controls; full control inventory with name, type, and status; and list of scope categories. Use this as a discovery tool before running search queries. Returns zero counts if no context has been extracted yet.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -143,7 +144,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'update_extraction',
     description:
-      'Replace extracted context entries for a document with corrected versions. Useful when the LLM extraction missed items or misclassified them. Provide the full corrected set for each category you want to update.',
+      'Replace extracted context entries for a document with corrected versions. Deletes all existing entries for the document and inserts the corrected set. Only include categories that need correction — omitted categories will have their entries removed. Provide the FULL corrected set for each category (not individual additions). FTS index is automatically updated. Do NOT use this to add entries from a new document — use parse_document + extract_context instead.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -213,7 +214,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'clear_all_data',
     description:
-      'Delete all documents, context entries, and search indexes. Use this to clean up ephemeral data when a session is complete.',
+      'Permanently delete ALL documents, context entries, parsed text cache, and FTS search indexes. This is irreversible. Use this to clean up ephemeral data when a session is complete or to reset the server state. After clearing, all tools that query data will return empty results until new documents are parsed and extracted.',
     inputSchema: {
       type: 'object',
       properties: {},

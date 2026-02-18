@@ -23,8 +23,8 @@ import type {
   Control,
 } from '../types.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+const _dbModuleFile = fileURLToPath(import.meta.url);
+const _dbModuleDir = dirname(_dbModuleFile);
 
 // ---------------------------------------------------------------------------
 // Singleton
@@ -52,7 +52,7 @@ export function getDatabase(): Database.Database {
   db.pragma('foreign_keys = ON');
 
   // Initialize schema
-  const schema = readFileSync(join(__dirname, 'schema.sql'), 'utf-8');
+  const schema = readFileSync(join(_dbModuleDir, 'schema.sql'), 'utf-8');
   db.exec(schema);
 
   return db;
@@ -194,11 +194,34 @@ export function insertExtractionResult(
 // Query operations
 // ---------------------------------------------------------------------------
 
+/**
+ * Sanitize user input for FTS5 MATCH queries.
+ * Removes FTS5 operators and special syntax to prevent query errors.
+ */
+function sanitizeFtsQuery(query: string): string {
+  let sanitized = query
+    .replace(/["*(){}[\]^~:/\\]/g, ' ')
+    .replace(/\b(AND|OR|NOT|NEAR)\b/gi, '')
+    .trim()
+    .replace(/\s+/g, ' ');
+
+  if (!sanitized) return '';
+
+  const terms = sanitized.split(' ').filter(Boolean);
+  return terms.map(t => `"${t}"`).join(' ');
+}
+
 export function searchContext(
   query: string,
   category?: Category,
   limit = 20
 ): SearchResult[] {
+  // Guard against extremely long inputs
+  if (query.length > 1000) query = query.slice(0, 1000);
+
+  const sanitized = sanitizeFtsQuery(query);
+  if (!sanitized) return [];
+
   const db = getDatabase();
 
   let sql = `
@@ -207,7 +230,7 @@ export function searchContext(
     JOIN context_entries ce ON ce.id = fts.rowid
     WHERE context_fts MATCH ?
   `;
-  const params: unknown[] = [query];
+  const params: unknown[] = [sanitized];
 
   if (category) {
     sql += ' AND ce.category = ?';
@@ -220,10 +243,9 @@ export function searchContext(
   let rows: (ContextEntry & { rank: number })[];
   try {
     rows = db.prepare(sql).all(...params) as (ContextEntry & { rank: number })[];
-  } catch (err) {
-    // FTS5 MATCH can fail on malformed query syntax (e.g. unmatched quotes)
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Search query failed – try simpler terms: ${msg}`);
+  } catch {
+    // FTS5 MATCH can fail on edge-case syntax; return empty results gracefully
+    return [];
   }
 
   return rows.map((row) => {
@@ -254,15 +276,18 @@ export function searchContext(
 }
 
 export function hasControl(name: string): HasControlResult {
+  // Guard against extremely long inputs
+  if (name.length > 500) name = name.slice(0, 500);
+
   const db = getDatabase();
   const nameLower = name.toLowerCase();
 
   // 1. Exact match on control_name (via metadata JSON)
   const rows = db
     .prepare(
-      `SELECT * FROM context_entries WHERE category = 'control'`
+      `SELECT id, statement, metadata FROM context_entries WHERE category = 'control'`
     )
-    .all() as ContextEntry[];
+    .all() as Pick<ContextEntry, 'id' | 'statement' | 'metadata'>[];
 
   for (const row of rows) {
     const meta = safeParseMeta(row.metadata);

@@ -1,0 +1,28 @@
+name: client-context-mcp
+domain: Client Security Context
+data_type: ephemeral
+description: >
+  Extracts and queries organization-specific security context
+  (risk appetite, policies, existing controls) from client documents.
+  Data is user-provided and ephemeral — not sourced from an authoritative
+  external database. All data is cleared on server restart.
+
+sources:
+  - name: User-uploaded documents
+    type: user-provided
+    formats: [DOCX, PDF, JSON]
+    authoritative: false
+    description: >
+      Client context documents uploaded via parse_document tool.
+      Content is extracted using LLM analysis (Anthropic Claude).
+      No external data sources are used.
+
+extraction:
+  method: LLM (Anthropic Claude API)
+  model: claude-sonnet-4-20250514 (configurable via EXTRACTION_MODEL env var)
+  categories: [preference, rule, control]
+
+storage:
+  type: SQLite + FTS5
+  persistence: ephemeral (tmpfs / cleared on restart)
+  journal_mode: WAL

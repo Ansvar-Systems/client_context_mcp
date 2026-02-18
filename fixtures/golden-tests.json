@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "description": "Golden contract tests for client-context-mcp. Each test specifies a tool call and its expected response shape.",
+  "tests": [
+    {
+      "id": "search-empty-db",
+      "tool": "search_context",
+      "input": { "query": "encryption" },
+      "expectedShape": { "results": [], "total": 0 }
+    },
+    {
+      "id": "has-control-empty-db",
+      "tool": "has_control",
+      "input": { "name": "MFA" },
+      "expectedShape": { "exists": false, "searched_for": "MFA", "similar_controls": [] }
+    },
+    {
+      "id": "metadata-empty-db",
+      "tool": "get_context_metadata",
+      "input": {},
+      "expectedShape": { "preferences_count": 0, "rules_count": 0, "controls": [], "categories": [] }
+    },
+    {
+      "id": "clear-empty-db",
+      "tool": "clear_all_data",
+      "input": {},
+      "expectedShape": { "status": "cleared", "preferences_deleted": 0, "rules_deleted": 0, "controls_deleted": 0 }
+    },
+    {
+      "id": "unknown-tool",
+      "tool": "nonexistent_tool",
+      "input": {},
+      "expectedError": true
+    },
+    {
+      "id": "search-special-chars",
+      "tool": "search_context",
+      "input": { "query": "\"OR AND NOT*" },
+      "expectedShape": { "results": [], "total": 0 },
+      "note": "FTS5 special characters should be sanitized, not cause errors"
+    },
+    {
+      "id": "has-control-empty-name",
+      "tool": "has_control",
+      "input": { "name": "" },
+      "expectedShape": { "exists": false }
+    },
+    {
+      "id": "search-category-filter",
+      "tool": "search_context",
+      "input": { "query": "test", "category": "preference" },
+      "expectedShape": { "results": [], "total": 0 },
+      "note": "Category filter with no data should return empty, not error"
+    },
+    {
+      "id": "search-invalid-category-ignored",
+      "tool": "search_context",
+      "input": { "query": "test", "category": "invalid_category" },
+      "expectedShape": { "results": [], "total": 0 },
+      "note": "Invalid category should be ignored (treated as no filter)"
+    },
+    {
+      "id": "search-limit-boundary",
+      "tool": "search_context",
+      "input": { "query": "test", "limit": 1 },
+      "expectedShape": { "results": [], "total": 0 },
+      "note": "Limit parameter should not cause errors even with no data"
+    },
+    {
+      "id": "clear-idempotent",
+      "tool": "clear_all_data",
+      "input": {},
+      "expectedShape": { "status": "cleared" },
+      "note": "Clearing twice should be safe"
+    },
+    {
+      "id": "metadata-structure",
+      "tool": "get_context_metadata",
+      "input": {},
+      "expectedKeys": ["preferences_count", "rules_count", "controls", "categories"],
+      "note": "Metadata should always return all expected keys"
+    }
+  ]
+}
