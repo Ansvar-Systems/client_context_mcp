@@ -23,8 +23,120 @@ import {
   TOOLS,
   handleToolCall,
 } from './tools/definitions.js';
+import { parseDocument } from './tools/parse.js';
+import { extractContext } from './tools/extract.js';
+import { searchContext, hasControl } from './tools/search.js';
+import { getContextMetadata } from './tools/metadata.js';
+import { updateExtraction } from './tools/update.js';
+import { clearAllData } from './tools/clear.js';
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
+
+// ---------------------------------------------------------------------------
+// Helpers for REST endpoints
+// ---------------------------------------------------------------------------
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+    req.on('error', reject);
+  });
+}
+
+function jsonResponse(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function handleRestRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+): Promise<boolean> {
+  // All REST routes require POST (except /metadata which accepts GET)
+  if (pathname === '/metadata' && req.method === 'GET') {
+    try {
+      const metadata = getContextMetadata();
+      jsonResponse(res, 200, metadata);
+    } catch (err) {
+      jsonResponse(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  if (req.method !== 'POST') return false;
+
+  try {
+    const rawBody = await readBody(req);
+    const body = rawBody ? JSON.parse(rawBody) : {};
+
+    switch (pathname) {
+      case '/parse-content': {
+        if (!body.filename || !body.content) {
+          jsonResponse(res, 400, { error: 'filename and content (base64) are required' });
+          return true;
+        }
+        const result = await parseDocument(body.filename, body.content);
+        jsonResponse(res, 200, result);
+        return true;
+      }
+
+      case '/extract': {
+        if (!body.doc_id) {
+          jsonResponse(res, 400, { error: 'doc_id is required' });
+          return true;
+        }
+        const result = await extractContext(body.doc_id);
+        jsonResponse(res, 200, result);
+        return true;
+      }
+
+      case '/search': {
+        if (!body.query) {
+          jsonResponse(res, 400, { error: 'query is required' });
+          return true;
+        }
+        const results = searchContext(body.query, body.category, body.limit);
+        jsonResponse(res, 200, results);
+        return true;
+      }
+
+      case '/has-control': {
+        if (!body.name) {
+          jsonResponse(res, 400, { error: 'name is required' });
+          return true;
+        }
+        const result = hasControl(body.name);
+        jsonResponse(res, 200, result);
+        return true;
+      }
+
+      case '/update-extraction': {
+        if (!body.doc_id || !body.corrections) {
+          jsonResponse(res, 400, { error: 'doc_id and corrections are required' });
+          return true;
+        }
+        const result = updateExtraction(body.doc_id, body.corrections);
+        jsonResponse(res, 200, result);
+        return true;
+      }
+
+      case '/clear-all': {
+        const result = clearAllData();
+        jsonResponse(res, 200, result);
+        return true;
+      }
+
+      default:
+        return false;
+    }
+  } catch (err) {
+    jsonResponse(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    return true;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // MCP server factory (one per HTTP session)
@@ -152,6 +264,10 @@ async function main(): Promise<void> {
       return;
     }
 
+    // REST API endpoints (used by Python ClientContextClient)
+    const handled = await handleRestRoute(req, res, url.pathname);
+    if (handled) return;
+
     // 404
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not found' }));
@@ -161,6 +277,7 @@ async function main(): Promise<void> {
     console.error(`✅ ${SERVER_NAME} v${SERVER_VERSION} started (HTTP)`);
     console.error(`   Health: http://localhost:${PORT}/health`);
     console.error(`   MCP:    http://localhost:${PORT}/mcp`);
+    console.error(`   REST:   /parse-content, /extract, /search, /has-control, /metadata, /clear-all`);
   });
 
   // Graceful shutdown
