@@ -13,10 +13,9 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 RUN apk del python3 make g++
-RUN addgroup -g 1001 -S nodejs && adduser -S nodejs -u 1001
 COPY --from=builder /app/dist ./dist
-RUN mkdir -p /app/data && chown -R nodejs:nodejs /app
-USER nodejs
+RUN mkdir -p /app/data && chown -R node:node /app
+USER node
 ENV NODE_ENV=production
 ENV PORT=8000
 EXPOSE 8000
